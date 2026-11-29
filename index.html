@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IChO Aufgabenarchiv – FChO</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Zero-build static dependencies (sql.js WASM + PDF.js) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <!-- Hinweis: Bei Bedarf durch das offizielle SVG/PNG aus der FChO-Cloud ersetzen -->
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 100 106" width="34" height="36" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M46 6 L12 26 L12 72 L58 98 L88 80 L88 30 L54 10" stroke="#9d4275" stroke-width="7.5" stroke-linecap="square" stroke-linejoin="miter"/>
+          <path d="M46 18 L22 32 L22 66 L50 82 L78 66 L78 36 L54 22" stroke="#9d4275" stroke-width="6.5" stroke-linecap="square" stroke-linejoin="miter"/>
+          <circle cx="50" cy="50" r="16" stroke="#9d4275" stroke-width="6.5"/>
+        </svg>
+      </div>
+      <div>
+        <h1>IChO Aufgabenarchiv</h1>
+        <p class="subtitle">Theorie-Katalog &middot; FChO / Auswahlverfahren</p>
+      </div>
+    </div>
+
+    <div class="toolbar-actions">
+      <label class="btn btn-secondary" title="Lokale archive.sql oder archive.sqlite öffnen">
+        Datenbank öffnen (.sql / .sqlite)
+        <input type="file" id="dbFileInput" accept=".sql,.sqlite,.db,.sqlite3" hidden />
+      </label>
+
+      <button type="button" id="btnLinkPdfDir" class="btn btn-secondary" title="Optional: Lokalen Ordner mit Aufgabenbüchern für PDF-Zuschnitte verknüpfen">
+        PDF-Ordner verknüpfen
+      </button>
+      <input type="file" id="pdfDirFallbackInput" webkitdirectory directory multiple hidden />
+
+      <button type="button" id="btnLoadDemo" class="btn btn-ghost" title="Beispieldatenbank im Arbeitsspeicher laden">
+        Demo laden
+      </button>
+
+      <button type="button" id="btnExportPatch" class="btn btn-secondary" disabled title="Nur eigene Änderungen als Git-lesbaren SQL-Patch exportieren">
+        Patch exportieren (.sql) <span id="dirtyDot" class="dirty-dot hidden" title="Ungespeicherte Änderungen"></span>
+      </button>
+
+      <button type="button" id="btnExportSql" class="btn btn-primary" disabled title="Vollständige deterministische archive.sql exportieren">
+        DB exportieren (.sql)
+      </button>
+    </div>
+  </header>
+
+  <div class="status-strip">
+    <div class="status-item">
+      <span class="status-label">Datenbank:</span>
+      <span id="dbStatusText" class="status-value">Keine Datenbank geladen</span>
+    </div>
+    <div class="status-item">
+      <span class="status-label">Version:</span>
+      <span id="dbVersionText" class="status-value">—</span>
+    </div>
+    <div class="status-item">
+      <span class="status-label">Lokale PDFs:</span>
+      <span id="pdfStatusText" class="status-value">0 verknüpft (nur Text &amp; Web-Links)</span>
+    </div>
+    <div class="status-item status-right">
+      <span id="resultCountText" class="status-value">0 Aufgaben</span>
+    </div>
+  </div>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Search, Filters & Question List -->
+    <aside class="sidebar">
+      <div class="filter-panel">
+        <div class="search-row">
+          <input
+            type="search"
+            id="searchInput"
+            placeholder="Volltextsuche (Titel, Text, Thema, Kennung …)"
+            disabled
+          />
+          <button
+            type="button"
+            id="btnToggleFilters"
+            class="btn btn-small btn-ghost btn-filter-toggle"
+            aria-expanded="true"
+            aria-controls="advancedFilters"
+            title="Zusätzliche Filter ein- oder ausblenden"
+          >
+            Filter ▴
+          </button>
+        </div>
+
+        <div id="advancedFilters">
+        <div class="subject-filter-row">
+          <span class="field-caption">Fachgebiet (Mehrfachauswahl)</span>
+          <div class="multi-pill-group" id="filterSubjectsGroup">
+            <label class="pill-check"><input type="checkbox" value="AC" disabled /><span>AC</span></label>
+            <label class="pill-check"><input type="checkbox" value="OC" disabled /><span>OC</span></label>
+            <label class="pill-check"><input type="checkbox" value="PC" disabled /><span>PC</span></label>
+            <label class="pill-check"><input type="checkbox" value="Unbekannt" disabled /><span>Unbekannt</span></label>
+          </div>
+        </div>
+
+        <div class="filter-grid">
+          <div class="field">
+            <label for="filterYearFrom">Jahr von</label>
+            <input type="number" id="filterYearFrom" placeholder="1996" min="1968" max="2035" disabled />
+          </div>
+          <div class="field">
+            <label for="filterYearTo">Jahr bis</label>
+            <input type="number" id="filterYearTo" placeholder="2026" min="1968" max="2035" disabled />
+          </div>
+          <div class="field">
+            <label for="filterRound">Runde</label>
+            <select id="filterRound" disabled>
+              <option value="">Alle</option>
+              <option value="R3">Runde 3</option>
+              <option value="R4">Runde 4</option>
+              <option value="INT">International</option>
+              <option value="PREP">Prep. Problems</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterSourceType">Quelle</label>
+            <select id="filterSourceType" disabled>
+              <option value="">Alle</option>
+              <option value="DE_AUFGABENBUCH">Aufgabenbuch (DE)</option>
+              <option value="IUVENTA_EN">IUVENTA (EN)</option>
+              <option value="PREP_PROBLEMS">Prep. Problems</option>
+              <option value="OTHER">Sonstige</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterTopicArea">Schwerpunktgebiet</label>
+            <select id="filterTopicArea" disabled>
+              <option value="">Alle</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterDifficulty">Schwierigkeitsgrad</label>
+            <select id="filterDifficulty" disabled>
+              <option value="">Alle</option>
+              <option value="1-2">1–2</option>
+              <option value="3">3</option>
+              <option value="4-5">4–5</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterRecyclability">Recyclingfähigkeit</label>
+            <select id="filterRecyclability" disabled>
+              <option value="">Alle</option>
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterReused">Wiederverwendung</label>
+            <select id="filterReused" disabled>
+              <option value="">Alle</option>
+              <option value="unused">Noch ungenutzt</option>
+              <option value="reused">Bereits genutzt</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterLatex">LaTeX-Status</label>
+            <select id="filterLatex" disabled>
+              <option value="">Alle</option>
+              <option value="has_any">Vorhanden (Entwurf/Geprüft)</option>
+              <option value="verified">Nur geprüft</option>
+              <option value="draft">Nur Entwurf</option>
+              <option value="none">Fehlt</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterReview">Prüfstatus</label>
+            <select id="filterReview" disabled>
+              <option value="">Alle</option>
+              <option value="open">Offen</option>
+              <option value="reviewed">Vorgeprüft</option>
+              <option value="approved">Freigegeben</option>
+              <option value="anomalies">Nur mit Anomalien</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterQualifier">Qualifier</label>
+            <select id="filterQualifier" disabled>
+              <option value="">Alle</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="filter-actions">
+          <button type="button" id="btnResetFilters" class="btn btn-small btn-ghost" disabled>Filter zurücksetzen</button>
+        </div>
+        </div>
+      </div>
+
+      <div id="questionList" class="question-list">
+        <div class="empty-state">
+          <h3>Archiv-Skelett bereit</h3>
+          <p>Öffne eine lokale <code>archive.sql</code> / <code>archive.sqlite</code> oder klicke oben rechts auf <strong>Demo laden</strong>.</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Pane: Question Detail -->
+    <section id="detailPane" class="detail-pane">
+      <div id="detailEmpty" class="empty-state detail-empty">
+        <div class="empty-emblem">
+          <svg viewBox="0 0 100 106" width="56" height="60" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M46 6 L12 26 L12 72 L58 98 L88 80 L88 30 L54 10" stroke="#9d4275" stroke-width="6" stroke-linecap="square"/>
+            <path d="M46 18 L22 32 L22 66 L50 82 L78 66 L78 36 L54 22" stroke="#C75B97" stroke-width="5" stroke-linecap="square"/>
+            <circle cx="50" cy="50" r="15" stroke="#9d4275" stroke-width="5"/>
+          </svg>
+        </div>
+        <h2>Keine Aufgabe ausgewählt</h2>
+        <p>Wähle links eine Aufgabe aus der Liste aus. Alle Daten bleiben lokal im Browser; eigene Änderungen lassen sich als minimaler Git-lesbarer <code>.sql</code>-Patch exportieren.</p>
+      </div>
+
+      <div id="detailContent" class="detail-content hidden">
+        <div class="detail-header">
+          <div class="detail-title-block">
+            <div class="badge-row" id="detailBadges"></div>
+            <h2 id="detailTitle">—</h2>
+            <p class="detail-meta-line" id="detailMetaLine"></p>
+          </div>
+          <div class="detail-header-actions">
+            <a id="btnExternalPdf" class="btn btn-secondary btn-small hidden" target="_blank" rel="noopener noreferrer">
+              Original-PDF öffnen
+            </a>
+            <select id="quickReviewStatus" class="review-select" title="Prüfstatus schnell ändern">
+              <option value="open">Status: Offen</option>
+              <option value="reviewed">Status: Vorgeprüft</option>
+              <option value="approved">Status: Freigegeben</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="detailCriteriaStrip" class="criteria-strip"></div>
+        <div id="detailQualifiersStrip" class="qualifiers-strip"></div>
+
+        <nav class="tabs" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="visual">Ansicht (PDF-Zuschnitt)</button>
+          <button type="button" class="tab-btn" data-tab="text">OCR-Text</button>
+          <button type="button" class="tab-btn" data-tab="latex">LaTeX</button>
+          <button type="button" class="tab-btn" data-tab="edit">Metadaten</button>
+          <button type="button" class="tab-btn" data-tab="crop">Zuschnitt</button>
+        </nav>
+
+        <!-- Tab 1: Visual PDF Slice Renderer -->
+        <div id="tab-visual" class="tab-panel active">
+          <div class="panel-toolbar">
+            <div class="segmented" role="group" aria-label="Aufgabe oder Lösung">
+              <button type="button" id="btnSliceKindQ" class="seg-btn active" data-kind="question">Aufgabe</button>
+              <button type="button" id="btnSliceKindS" class="seg-btn" data-kind="solution">Lösung</button>
+            </div>
+            <div class="zoom-controls">
+              <button type="button" id="btnZoomOut" class="btn btn-small btn-ghost">−</button>
+              <span id="zoomLabel" class="zoom-label">120%</span>
+              <button type="button" id="btnZoomIn" class="btn btn-small btn-ghost">+</button>
+            </div>
+          </div>
+          <div id="pdfRenderArea" class="pdf-render-area"></div>
+        </div>
+
+        <!-- Tab 2: Copyable Extracted Text -->
+        <div id="tab-text" class="tab-panel">
+          <div class="text-section">
+            <div class="section-head">
+              <h3>Aufgabentext (aus PDF extrahiert)</h3>
+              <button type="button" id="btnCopyQText" class="btn btn-small btn-secondary">Aufgabentext kopieren</button>
+            </div>
+            <pre id="rawTextView" class="copyable-text"></pre>
+          </div>
+          <div class="text-section">
+            <div class="section-head">
+              <h3>Lösungstext (aus PDF extrahiert)</h3>
+              <button type="button" id="btnCopySText" class="btn btn-small btn-secondary">Lösungstext kopieren</button>
+            </div>
+            <pre id="solutionTextView" class="copyable-text"></pre>
+          </div>
+        </div>
+
+        <!-- Tab 3: LaTeX Editor & Copy -->
+        <div id="tab-latex" class="tab-panel">
+          <div class="panel-toolbar">
+            <div class="field inline-field">
+              <label for="latexStatusSelect">LaTeX-Status:</label>
+              <select id="latexStatusSelect">
+                <option value="none">Kein LaTeX</option>
+                <option value="draft">Entwurf</option>
+                <option value="verified">Geprüft</option>
+              </select>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" id="btnCopyLatex" class="btn btn-small btn-secondary">LaTeX kopieren</button>
+              <button type="button" id="btnSaveLatex" class="btn btn-small btn-primary">In DB übernehmen</button>
+            </div>
+          </div>
+          <div class="latex-grid">
+            <div class="field">
+              <label for="questionLatexInput">Aufgabe (LaTeX-Quelltext)</label>
+              <textarea id="questionLatexInput" rows="12" placeholder="\begin{aufgabe}{Titel}{Punkte} ..."></textarea>
+            </div>
+            <div class="field">
+              <label for="solutionLatexInput">Lösung (LaTeX-Quelltext)</label>
+              <textarea id="solutionLatexInput" rows="8" placeholder="Musterlösung in LaTeX ..."></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Metadata, Internal Criteria & Qualifiers -->
+        <div id="tab-edit" class="tab-panel">
+          <form id="metaEditForm" class="edit-form">
+            <div class="edit-grid">
+              <div class="field span-2">
+                <label for="editTitle">Titel</label>
+                <input type="text" id="editTitle" />
+              </div>
+
+              <div class="field span-2">
+                <label>Fachgebiet (Mehrfachauswahl)</label>
+                <div class="multi-pill-group" id="editSubjectsGroup">
+                  <label class="pill-check"><input type="checkbox" value="AC" /><span>AC</span></label>
+                  <label class="pill-check"><input type="checkbox" value="OC" /><span>OC</span></label>
+                  <label class="pill-check"><input type="checkbox" value="PC" /><span>PC</span></label>
+                  <label class="pill-check"><input type="checkbox" value="Unbekannt" /><span>Unbekannt</span></label>
+                </div>
+              </div>
+
+              <div class="field span-2">
+                <label>Schwerpunktgebiet</label>
+                <div class="multi-pill-group" id="editTopicAreasGroup"></div>
+              </div>
+
+              <div class="field">
+                <label for="editSpecificTopic">Schwerpunktthema (Freitext)</label>
+                <input type="text" id="editSpecificTopic" placeholder="z. B. Enzymkinetik, (Phasenportraits)" />
+              </div>
+              <div class="field">
+                <label for="editReusedIn">Genutzt in (Runde/Jahr)</label>
+                <input type="text" id="editReusedIn" placeholder="z. B. 2026-R3, 2027-R4" />
+              </div>
+
+              <div class="field">
+                <label for="editDuration">Länge [min]</label>
+                <input type="number" id="editDuration" min="5" max="180" step="5" placeholder="z. B. 30" />
+              </div>
+              <div class="field">
+                <label for="editCountry">Land / Quelle</label>
+                <input type="text" id="editCountry" placeholder="z. B. Schweiz, Deutschland" />
+              </div>
+
+              <div class="field">
+                <label for="editDifficulty">Schwierigkeitsgrad (1 = einfach, 5 = sehr schwer)</label>
+                <select id="editDifficulty">
+                  <option value="">—</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="editElaboration">Ausarbeitungsqualität (1 = hoch, 3 = niedrig)</label>
+                <select id="editElaboration">
+                  <option value="">—</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="editConcept">Konzeptqualität (1 = divers/knifflig, 5 = monoton)</label>
+                <select id="editConcept">
+                  <option value="">—</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4">4</option>
+                  <option value="5">5</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="editRecyclability">Recyclingfähigkeit (1 = sehr gut, 3 = gering)</label>
+                <select id="editRecyclability">
+                  <option value="">—</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="editSourceType">Quellentyp</label>
+                <select id="editSourceType">
+                  <option value="DE_AUFGABENBUCH">Aufgabenbuch (DE)</option>
+                  <option value="IUVENTA_EN">IUVENTA (EN)</option>
+                  <option value="PREP_PROBLEMS">Prep. Problems</option>
+                  <option value="OTHER">Sonstige</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="editSourceUrl">Quellen-URL</label>
+                <input type="url" id="editSourceUrl" placeholder="https://..." />
+              </div>
+
+              <div class="field span-2">
+                <label for="editNotes">Zusätzliche Notizen (optional)</label>
+                <textarea id="editNotes" rows="2"></textarea>
+              </div>
+            </div>
+
+            <div class="edit-subsection">
+              <div class="section-head">
+                <h3>Zusätzliche Qualifier / Schlagworte</h3>
+                <div class="inline-add">
+                  <input type="text" id="newQualKey" placeholder="Schlüssel (z. B. modul)" />
+                  <input type="text" id="newQualVal" placeholder="Wert (z. B. M4)" />
+                  <button type="button" id="btnAddQualifier" class="btn btn-small btn-secondary">+ Hinzufügen</button>
+                </div>
+              </div>
+              <div id="editQualifiersList" class="qualifiers-edit-list"></div>
+            </div>
+
+            <div class="form-footer">
+              <button type="submit" class="btn btn-primary">Metadaten in DB übernehmen</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Tab 5: Slice Crop Editor -->
+        <div id="tab-crop" class="tab-panel">
+          <form id="cropEditForm" class="edit-form">
+            <div class="section-head">
+              <h3>PDF-Zuschnitte (Slices in Punkt von oben, A4 = 842 pt)</h3>
+              <button type="button" id="btnAddSlice" class="btn btn-small btn-secondary">+ Slice hinzufügen</button>
+            </div>
+            <div id="editSlicesList" class="slices-edit-list"></div>
+
+            <div class="form-footer">
+              <button type="submit" class="btn btn-primary">Zuschnitte in DB übernehmen</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
