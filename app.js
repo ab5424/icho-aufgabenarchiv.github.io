@@ -390,10 +390,28 @@ async function loadDemoDatabase() {
   showToast("Demo-Datenbank geladen");
 }
 
+const VOLUME_CANONICAL_FILES = {
+  1: "v1-icho1-20.pdf",
+  2: "v2-icho21-40.pdf",
+  3: "v3-icho41-45.pdf",
+  4: "v4-icho46-50.pdf",
+  5: "v5-icho51-55.pdf",
+};
+
+function canonicalPdfKey(filename) {
+  const base = String(filename || "").split(/[\\/]/).pop().trim().toLowerCase();
+  if (!base) return "";
+  const deMatch = base.match(/^(aufgabenbuch_\d{4})(?:_komplett[^.]*)?\.pdf$/i);
+  if (deMatch) return `${deMatch[1].toLowerCase()}.pdf`;
+  const volMatch = base.match(/^volume[\s_-]*([1-5])\b.*\.pdf$/i);
+  if (volMatch) return VOLUME_CANONICAL_FILES[Number(volMatch[1])];
+  return base;
+}
+
 async function scanDirectoryHandle(dirHandle) {
   for await (const entry of dirHandle.values()) {
     if (entry.kind === "file" && entry.name.toLowerCase().endsWith(".pdf")) {
-      state.pdfMap.set(entry.name, entry);
+      state.pdfMap.set(canonicalPdfKey(entry.name), entry);
     } else if (entry.kind === "directory") {
       await scanDirectoryHandle(entry);
     }
@@ -709,13 +727,14 @@ function selectQuestion(qid) {
 }
 
 async function getPdfDoc(filename) {
-  if (state.pdfDocCache.has(filename)) return state.pdfDocCache.get(filename);
-  const entry = state.pdfMap.get(filename);
+  const key = canonicalPdfKey(filename);
+  if (state.pdfDocCache.has(key)) return state.pdfDocCache.get(key);
+  const entry = state.pdfMap.get(key);
   if (!entry || !window.pdfjsLib) return null;
   const file = typeof entry.getFile === "function" ? await entry.getFile() : entry;
   const buf = await file.arrayBuffer();
   const doc = await window.pdfjsLib.getDocument({ data: buf }).promise;
-  state.pdfDocCache.set(filename, doc);
+  state.pdfDocCache.set(key, doc);
   return doc;
 }
 
@@ -737,7 +756,7 @@ async function renderVisualTab() {
     return;
   }
 
-  if (!state.pdfMap.has(filename)) {
+  if (!state.pdfMap.has(canonicalPdfKey(filename))) {
     const pagesDesc = slices.map((s) => `S. ${s.page} (y: ${Math.round(s.y_top)}–${Math.round(s.y_bottom)} pt)`).join(", ");
     const linkHtml = q?.source_url
       ? `<p><a class="btn btn-primary btn-small" href="${escapeHtml(q.source_url)}#page=${slices[0].page}" target="_blank" rel="noopener noreferrer">PDF online auf Seite ${slices[0].page} öffnen</a></p>`
@@ -746,7 +765,7 @@ async function renderVisualTab() {
       <div class="pdf-fallback-card">
         <h4>Lokale PDF nicht verknüpft (${escapeHtml(filename)})</h4>
         <p>Definierte Zuschnitte: ${escapeHtml(pagesDesc)}.</p>
-        <p>Verknüpfe oben deinen lokalen <code>Aufgabenbücher/</code>-Ordner, um die exakt zugeschnittenen Diagramme &amp; Formeln direkt hier anzuzeigen.</p>
+        <p>Verknüpfe oben deinen lokalen PDF-Ordner (beliebiger Name), um die exakt zugeschnittenen Diagramme &amp; Formeln direkt hier anzuzeigen.</p>
         ${linkHtml}
       </div>
     `;
@@ -882,7 +901,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const files = Array.from(e.target.files || []).filter((f) => f.name.toLowerCase().endsWith(".pdf"));
     state.pdfMap.clear();
     state.pdfDocCache.clear();
-    files.forEach((f) => state.pdfMap.set(f.name, f));
+    files.forEach((f) => state.pdfMap.set(canonicalPdfKey(f.name), f));
     el("pdfStatusText").textContent = `${state.pdfMap.size} PDFs verknüpft`;
     showToast(`${state.pdfMap.size} lokale PDFs verknüpft`);
     if (state.selectedId) renderVisualTab();
